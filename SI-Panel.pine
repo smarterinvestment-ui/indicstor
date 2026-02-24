@@ -1,0 +1,523 @@
+//@version=6
+indicator('Smarter-Investment', shorttitle='SI-Panel', overlay=false)
+
+// ════════════════════════════════════════════════════
+// ▌ INPUTS
+// ════════════════════════════════════════════════════
+i_length = input.int  (22,  'ATR Period',     minval=1,   group='Chandelier Exit')
+i_mult   = input.float(3.0, 'ATR Multiplier', step=0.1,   group='Chandelier Exit')
+
+i_tf1 = input.timeframe('5',   'TF 1', group='Timeframes')
+i_tf2 = input.timeframe('15',  'TF 2', group='Timeframes')
+i_tf3 = input.timeframe('60',  'TF 3', group='Timeframes')
+i_tf4 = input.timeframe('240', 'TF 4', group='Timeframes')
+i_tf5 = input.timeframe('D',   'TF 5', group='Timeframes')
+i_tf6 = input.timeframe('W',   'TF 6', group='Timeframes')
+
+i_pos = input.string('Top Left', 'Panel Position',
+  options=['Top Left', 'Top Right', 'Bottom Left', 'Bottom Right'],
+  group='Display')
+i_rrMult = input.float(2.0, 'TP ATR Multiplier (R:R)', step=0.5, minval=0.5, group='Display',
+  tooltip='Take-profit distance = ATR × this value. Used to calculate R:R ratio.')
+
+// ════════════════════════════════════════════════════
+// ▌ COLORS
+// ════════════════════════════════════════════════════
+color C_LONG    = #00d4aa
+color C_SHORT   = #ff4560
+color C_WARN    = #ffd166
+color C_WHITE   = color.white
+color C_GRAY    = #6e7d8f
+color C_BG      = color.new(#0d1f2d,  8)
+color C_GLASS   = color.new(#1a3a5c, 60)
+color C_GLASS2  = color.new(#0d2137, 75)
+color C_BORDER  = color.new(#2a6496, 40)
+color C_BORDER2 = color.new(#00d4aa, 70)
+
+// ════════════════════════════════════════════════════
+// ▌ CHANDELIER EXIT
+// ════════════════════════════════════════════════════
+ceCalc(src, len, mul) =>
+    _atr    = mul * ta.atr(len)
+    _hi     = ta.highest(src, len)
+    _lo     = ta.lowest (src, len)
+    _lStop  = _hi - _atr
+    _sStop  = _lo + _atr
+    _lStopP = nz(_lStop[1], _lStop)
+    _sStopP = nz(_sStop[1], _sStop)
+    _lStop := src[1] > _lStopP ? math.max(_lStop, _lStopP) : _lStop
+    _sStop := src[1] < _sStopP ? math.min(_sStop, _sStopP) : _sStop
+    var int _d = 1
+    _d := src > _sStopP ? 1 : src < _lStopP ? -1 : _d
+    [_d, _lStop, _sStop, _atr]
+
+// ── Local TF ─────────────────────────────────────────
+[dirL, lsL, ssL, atrL] = ceCalc(close, i_length, i_mult)
+
+// ── Multi-TF requests ─────────────────────────────────
+[d1, ls1, ss1, ] = request.security(syminfo.tickerid, i_tf1, ceCalc(close, i_length, i_mult), lookahead=barmerge.lookahead_off)
+[d2, ls2, ss2, ] = request.security(syminfo.tickerid, i_tf2, ceCalc(close, i_length, i_mult), lookahead=barmerge.lookahead_off)
+[d3, ls3, ss3, ] = request.security(syminfo.tickerid, i_tf3, ceCalc(close, i_length, i_mult), lookahead=barmerge.lookahead_off)
+[d4, ls4, ss4, ] = request.security(syminfo.tickerid, i_tf4, ceCalc(close, i_length, i_mult), lookahead=barmerge.lookahead_off)
+[d5, ls5, ss5, ] = request.security(syminfo.tickerid, i_tf5, ceCalc(close, i_length, i_mult), lookahead=barmerge.lookahead_off)
+[d6, ls6, ss6, ] = request.security(syminfo.tickerid, i_tf6, ceCalc(close, i_length, i_mult), lookahead=barmerge.lookahead_off)
+
+longCount  = (d1==1?1:0)+(d2==1?1:0)+(d3==1?1:0)+(d4==1?1:0)+(d5==1?1:0)+(d6==1?1:0)
+shortCount = 6 - longCount
+
+// ════════════════════════════════════════════════════
+// ▌ INDICATORS
+// ════════════════════════════════════════════════════
+rsi14          = ta.rsi(close, 14)
+[macdLine, macdSig, ] = ta.macd(close, 12, 26, 9)
+ema20          = ta.ema(close, 20)
+ema50          = ta.ema(close, 50)
+ema200         = ta.ema(close, 200)
+atrNorm        = atrL / close * 100
+volAvg         = ta.sma(volume, 20)
+volRatio       = volume / volAvg
+
+// ════════════════════════════════════════════════════
+// ▌ LONG CONDITIONS
+// ════════════════════════════════════════════════════
+longCE    = dirL == 1
+longRSI   = rsi14 > 30 and rsi14 < 70
+longMTF   = longCount >= 4
+longMom   = macdLine > macdSig
+longVol   = volRatio >= 1.0
+longEMA   = close > ema20 and ema20 > ema50
+longSL    = lsL
+longTP    = close + atrL * i_rrMult
+longRR    = (longSL < close) ? (longTP - close) / (close - longSL) : na
+longScore = (longCE?1:0)+(longRSI?1:0)+(longMTF?1:0)+(longMom?1:0)+(longVol?1:0)+(longEMA?1:0)
+
+// ════════════════════════════════════════════════════
+// ▌ SHORT CONDITIONS
+// ════════════════════════════════════════════════════
+shortCE    = dirL == -1
+shortRSI   = rsi14 > 30 and rsi14 < 70
+shortMTF   = shortCount >= 4
+shortMom   = macdLine < macdSig
+shortVol   = volRatio >= 1.0
+shortEMA   = close < ema20 and ema20 < ema50
+shortSL    = ssL
+shortTP    = close - atrL * i_rrMult
+shortRR    = (shortSL > close) ? (close - shortTP) / (shortSL - close) : na
+shortScore = (shortCE?1:0)+(shortRSI?1:0)+(shortMTF?1:0)+(shortMom?1:0)+(shortVol?1:0)+(shortEMA?1:0)
+
+// ════════════════════════════════════════════════════
+// ▌ SIGNAL SCORE (global)
+// ════════════════════════════════════════════════════
+scoreRSI = dirL == 1 ? (rsi14 < 70 ? 25 : 10) : (rsi14 > 30 ? 25 : 10)
+scoreMTF = math.round(longCount / 6.0 * 25)
+scoreMom = (dirL==1 and macdLine>macdSig) or (dirL==-1 and macdLine<macdSig) ? 25 : 10
+scoreVol = volRatio >= 1.2 ? 25 : volRatio >= 0.8 ? 15 : 5
+sigScore = scoreRSI + scoreMTF + scoreMom + scoreVol
+
+// ════════════════════════════════════════════════════
+// ▌ SIGNAL HISTORY  (tracked outside barstate.islast)
+// ════════════════════════════════════════════════════
+isBuy  = dirL ==  1 and dirL[1] == -1
+isSell = dirL == -1 and dirL[1] ==  1
+
+var sigPrices = array.new_float(5, na)
+var sigTypes  = array.new_int  (5,  0)
+var sigBars   = array.new_int  (5,  0)
+
+if isBuy or isSell
+    array.unshift(sigPrices, close)
+    array.unshift(sigTypes,  isBuy ? 1 : -1)
+    array.unshift(sigBars,   bar_index)
+    if array.size(sigPrices) > 5
+        array.pop(sigPrices)
+        array.pop(sigTypes)
+        array.pop(sigBars)
+
+// ════════════════════════════════════════════════════
+// ▌ DUMMY PLOT (required by Pine)
+// ════════════════════════════════════════════════════
+plot(na, display=display.none)
+
+// ════════════════════════════════════════════════════
+// ▌ HELPERS
+// ════════════════════════════════════════════════════
+gc(v)       => v > 0 ? C_LONG : v < 0 ? C_SHORT : C_GRAY
+dc(d)       => d == 1 ? C_LONG : C_SHORT
+dt(d)       => d == 1 ? 'LONG' : 'SHORT'
+chk(c)      => c ? 'YES' : 'NO'
+chkCol(c)   => c ? C_LONG : C_SHORT
+
+bar10(v, mx) =>
+    filled = math.round(math.min(v, mx) / mx * 10)
+    b = ''
+    for i = 0 to 9
+        b += i < filled ? '|' : '.'
+    b
+
+pct(a, b)   => str.tostring((a - b) / b * 100, '#.##') + '%'
+fmt(v)      => str.tostring(v, '#.####')
+fmtRR(v)    => na(v) ? 'N/A' : str.tostring(v, '#.#') + ':1'
+
+scoreLabel(s, mx) =>
+    switch
+        s >= mx * 0.80 => 'EXCELENTE'
+        s >= mx * 0.65 => 'BUENA'
+        s >= mx * 0.50 => 'MODERADA'
+        s >= mx * 0.35 => 'DEBIL'
+        => 'MUY DEBIL'
+
+scoreColor(s, mx) =>
+    s >= mx * 0.70 ? C_LONG : s >= mx * 0.45 ? color.new(C_WARN, 0) : C_SHORT
+
+tblPos() =>
+    switch i_pos
+        'Top Right'    => position.top_right
+        'Bottom Left'  => position.bottom_left
+        'Bottom Right' => position.bottom_right
+        => position.top_left
+
+// ── Table cell helpers ────────────────────────────────
+// These inline functions reduce repetition in the table build.
+// All use T defined in the barstate.islast block.
+
+// ════════════════════════════════════════════════════
+// ▌ TABLE (only on last bar)
+// ════════════════════════════════════════════════════
+if barstate.islast
+    var table T = table.new(
+      tblPos(), 8, 32,
+      bgcolor      = C_BG,
+      border_color = C_BORDER,
+      border_width = 1,
+      frame_color  = C_BORDER2,
+      frame_width  = 2)
+
+    sz  = size.small
+    szN = size.normal
+    szT = size.tiny
+
+    // ─────────────────────────────────────────────────
+    // SECTION 1 · HEADER
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 0,
+      '  SMARTER-INVESTMENT  |  CE+ Analysis Panel',
+      bgcolor=color.new(#0a2744, 20), text_color=C_BORDER2,
+      text_size=szN, text_halign=text.align_left)
+    table.merge_cells(T, 0, 0, 7, 0)
+
+    table.cell(T, 0, 1,
+      syminfo.ticker + '  ' + fmt(close) + '  |  CE: ' + dt(dirL),
+      bgcolor=color.new(#0d2137, 30), text_color=dc(dirL),
+      text_size=szN, text_halign=text.align_left)
+    table.merge_cells(T, 0, 1, 7, 1)
+
+    // ─────────────────────────────────────────────────
+    // SECTION 2 · MARKET STATE
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 2, '▌ MARKET STATE',
+      bgcolor=C_GLASS, text_color=C_GRAY, text_size=szT)
+    table.merge_cells(T, 0, 2, 7, 2)
+
+    // Row 3: CE Stop | ATR | ATR%
+    table.cell(T, 0, 3, 'CE STOP',  text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 3, fmt(dirL == 1 ? lsL : ssL),
+      text_color=dc(dirL), bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 1, 3, 2, 3)
+    table.cell(T, 3, 3, 'ATR',      text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 4, 3, fmt(atrL),
+      text_color=C_WHITE, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 5, 3, 'ATR %',    text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 6, 3, str.tostring(atrNorm, '#.##') + '%',
+      text_color=atrNorm > 2 ? C_WARN : C_WHITE, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 6, 3, 7, 3)
+
+    // Row 4: RSI | MACD | VOL
+    table.cell(T, 0, 4, 'RSI 14', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 4, str.tostring(rsi14, '#.#'),
+      text_color=rsi14 > 70 ? C_SHORT : rsi14 < 30 ? C_LONG : C_WHITE,
+      bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 1, 4, 2, 4)
+    table.cell(T, 3, 4, 'MACD', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 4, 4, macdLine > macdSig ? 'Bull' : 'Bear',
+      text_color=macdLine > macdSig ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 5, 4, 'VOL x', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 6, 4, str.tostring(volRatio, '#.##') + 'x',
+      text_color=volRatio >= 1.2 ? C_LONG : volRatio < 0.8 ? C_SHORT : C_WHITE,
+      bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 6, 4, 7, 4)
+
+    // Row 5: EMAs
+    table.cell(T, 0, 5, 'EMA 20',  text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 5, str.tostring(ema20, '#.##'),
+      text_color=close > ema20 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 1, 5, 2, 5)
+    table.cell(T, 3, 5, 'EMA 50',  text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 4, 5, str.tostring(ema50, '#.##'),
+      text_color=close > ema50 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 5, 5, 'EMA 200', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 6, 5, str.tostring(ema200, '#.##'),
+      text_color=close > ema200 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 6, 5, 7, 5)
+
+    // ─────────────────────────────────────────────────
+    // SECTION 3 · MULTI-TIMEFRAME
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 6, '▌ MULTI-TIMEFRAME',
+      bgcolor=C_GLASS, text_color=C_GRAY, text_size=szT)
+    table.merge_cells(T, 0, 6, 7, 6)
+
+    tfsA  = array.from(i_tf1, i_tf2, i_tf3, i_tf4, i_tf5, i_tf6)
+    dirsA = array.from(d1, d2, d3, d4, d5, d6)
+    lsA   = array.from(ls1, ls2, ls3, ls4, ls5, ls6)
+    ssA   = array.from(ss1, ss2, ss3, ss4, ss5, ss6)
+
+    // TF labels
+    for i = 0 to 5
+        tf_ = array.get(tfsA, i)
+        d_  = array.get(dirsA, i)
+        table.cell(T, i, 7, tf_,
+          bgcolor=color.new(d_ == 1 ? #00d4aa : #ff4560, 80),
+          text_color=d_ == 1 ? C_LONG : C_SHORT, text_size=sz)
+    table.cell(T, 6, 7, 'ALIGN', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 6, 7, 7, 7)
+
+    // TF direction + distance to stop
+    for i = 0 to 5
+        d_    = array.get(dirsA, i)
+        ls_   = array.get(lsA, i)
+        ss_   = array.get(ssA, i)
+        stopV = d_ == 1 ? ls_ : ss_
+        dist  = (close - stopV) / stopV * 100
+        table.cell(T, i, 8, dt(d_),
+          bgcolor=color.new(d_ == 1 ? #00d4aa : #ff4560, 88),
+          text_color=d_ == 1 ? C_LONG : C_SHORT, text_size=sz)
+        table.cell(T, i, 9,
+          (dist >= 0 ? '+' : '') + str.tostring(dist, '#.#') + '%',
+          bgcolor=C_GLASS2, text_color=dist >= 0 ? C_LONG : C_SHORT, text_size=szT)
+
+    // Alignment bar
+    alignBar = bar10(longCount, 6)
+    alignCol = longCount >= 4 ? C_LONG : longCount <= 2 ? C_SHORT : color.new(C_WARN, 0)
+    table.cell(T, 6, 8, str.tostring(longCount) + '/6 L',
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 6, 8, 7, 8)
+    table.cell(T, 6, 9, '[' + alignBar + ']',
+      text_color=alignCol, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 6, 9, 7, 9)
+
+    // MTF bias
+    bias = switch
+        longCount >= 5 => 'ALCISTA FUERTE'
+        longCount == 4 => 'SESGO ALCISTA'
+        longCount == 3 => 'MIXTO / LATERAL'
+        longCount == 2 => 'SESGO BAJISTA'
+        => 'BAJISTA FUERTE'
+    biasCol = longCount >= 4 ? C_LONG : longCount <= 2 ? C_SHORT : color.new(C_WARN, 0)
+    table.cell(T, 0, 10, 'BIAS MTF', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 10, bias,
+      text_color=biasCol, bgcolor=color.new(biasCol, 85), text_size=sz)
+    table.merge_cells(T, 1, 10, 7, 10)
+
+    // ─────────────────────────────────────────────────
+    // SECTION 4 · LONG vs SHORT SETUP  (side by side)
+    //   Columns 0-3 = LONG  |  Columns 4-7 = SHORT
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 11, '▌ LONG SETUP  (' + str.tostring(longScore) + '/6)',
+      bgcolor=color.new(C_LONG, 80), text_color=C_LONG, text_size=szT)
+    table.merge_cells(T, 0, 11, 3, 11)
+    table.cell(T, 4, 11, '▌ SHORT SETUP  (' + str.tostring(shortScore) + '/6)',
+      bgcolor=color.new(C_SHORT, 80), text_color=C_SHORT, text_size=szT)
+    table.merge_cells(T, 4, 11, 7, 11)
+
+    // Condition rows — LONG left | SHORT right
+    // [label, LONG bool, label, SHORT bool] per row
+    type CondRow
+        string lLabel
+        bool   lVal
+        string rLabel
+        bool   rVal
+
+    condRows = array.from(
+      CondRow.new('CE LONG',   longCE,   'CE SHORT',  shortCE),
+      CondRow.new('RSI mid',   longRSI,  'RSI mid',   shortRSI),
+      CondRow.new('MTF >= 4',  longMTF,  'MTF >= 4',  shortMTF),
+      CondRow.new('MACD Bull', longMom,  'MACD Bear', shortMom),
+      CondRow.new('VOL >= 1x', longVol,  'VOL >= 1x', shortVol),
+      CondRow.new('EMA Stack', longEMA,  'EMA Stack', shortEMA))
+
+    for i = 0 to 5
+        row = 12 + i
+        cr  = array.get(condRows, i)
+        table.cell(T, 0, row, cr.lLabel, text_color=C_GRAY,          bgcolor=C_GLASS2, text_size=szT)
+        table.cell(T, 1, row, chk(cr.lVal), text_color=chkCol(cr.lVal), bgcolor=C_GLASS2, text_size=szT)
+        table.merge_cells(T, 0, row, 0, row)
+        table.merge_cells(T, 1, row, 2, row)
+
+        table.cell(T, 3, row, '|', text_color=C_GLASS, bgcolor=C_GLASS2, text_size=szT)
+
+        table.cell(T, 4, row, cr.rLabel, text_color=C_GRAY,           bgcolor=C_GLASS2, text_size=szT)
+        table.cell(T, 5, row, chk(cr.rVal), text_color=chkCol(cr.rVal), bgcolor=C_GLASS2, text_size=szT)
+        table.merge_cells(T, 4, row, 4, row)
+        table.merge_cells(T, 5, row, 7, row)
+
+    // LONG levels row
+    table.cell(T, 0, 18, 'SL',   text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 1, 18, fmt(longSL),
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 1, 18, 2, 18)
+    table.cell(T, 3, 18, '-' + pct(close, longSL),
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+
+    table.cell(T, 4, 18, 'SL',   text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 5, 18, fmt(shortSL),
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 5, 18, 6, 18)
+    table.cell(T, 7, 18, '+' + pct(shortSL, close),
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=szT)
+
+    // LONG TP + R:R row
+    table.cell(T, 0, 19, 'TP',   text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 1, 19, fmt(longTP),
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 1, 19, 2, 19)
+    table.cell(T, 3, 19, '+' + pct(longTP, close) + ' R:R ' + fmtRR(longRR),
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=szT)
+
+    table.cell(T, 4, 19, 'TP',   text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 5, 19, fmt(shortTP),
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 5, 19, 6, 19)
+    table.cell(T, 7, 19, '-' + pct(close, shortTP) + ' R:R ' + fmtRR(shortRR),
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+
+    // ─────────────────────────────────────────────────
+    // SECTION 5 · SIGNAL SCORE
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 20, '▌ SIGNAL SCORE',
+      bgcolor=C_GLASS, text_color=C_GRAY, text_size=szT)
+    table.merge_cells(T, 0, 20, 7, 20)
+
+    scoreBar = bar10(sigScore, 100)
+    scoreCol = scoreColor(sigScore, 100)
+    scoreLbl = scoreLabel(sigScore, 100)
+
+    table.cell(T, 0, 21, 'SCORE', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 21, str.tostring(sigScore) + '/100',
+      text_color=scoreCol, bgcolor=color.new(scoreCol, 85), text_size=sz)
+    table.merge_cells(T, 1, 21, 2, 21)
+    table.cell(T, 3, 21, '[' + scoreBar + ']  ' + scoreLbl,
+      text_color=scoreCol, bgcolor=color.new(scoreCol, 88), text_size=sz)
+    table.merge_cells(T, 3, 21, 7, 21)
+
+    table.cell(T, 0, 22, 'RSI', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 1, 22, str.tostring(scoreRSI) + '/25',
+      text_color=scoreRSI >= 20 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 2, 22, 'MTF', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 3, 22, str.tostring(scoreMTF) + '/25',
+      text_color=scoreMTF >= 20 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 4, 22, 'MOM', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 5, 22, str.tostring(scoreMom) + '/25',
+      text_color=scoreMom >= 20 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 6, 22, 'VOL', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 7, 22, str.tostring(scoreVol) + '/25',
+      text_color=scoreVol >= 20 ? C_LONG : C_SHORT, bgcolor=C_GLASS2, text_size=szT)
+
+    rec = switch
+        sigScore >= 70 and dirL ==  1 => 'ENTRAR LONG'
+        sigScore >= 70 and dirL == -1 => 'ENTRAR SHORT'
+        sigScore >= 50 and dirL ==  1 => 'LONG CON PRECAUCION'
+        sigScore >= 50 and dirL == -1 => 'SHORT CON PRECAUCION'
+        => 'ESPERAR CONFIRMACION'
+    recCol = sigScore >= 70 ? dc(dirL) : sigScore >= 50 ? color.new(C_WARN, 0) : C_GRAY
+
+    table.cell(T, 0, 23, 'ACCION', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 23, rec,
+      text_color=recCol, bgcolor=color.new(recCol, 82),
+      text_size=szN, text_halign=text.align_center)
+    table.merge_cells(T, 1, 23, 7, 23)
+
+    // ─────────────────────────────────────────────────
+    // SECTION 6 · KEY LEVELS
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 24, '▌ NIVELES CLAVE',
+      bgcolor=C_GLASS, text_color=C_GRAY, text_size=szT)
+    table.merge_cells(T, 0, 24, 7, 24)
+
+    r1v   = nz(ta.pivothigh(high, 5, 5), ta.highest(high, 20))
+    s1v   = nz(ta.pivotlow (low,  5, 5), ta.lowest (low,  20))
+    distR = (r1v  - close) / close * 100
+    distS = (close - s1v)  / close * 100
+
+    table.cell(T, 0, 25, 'RESIST.',   text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 25, fmt(r1v),
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 1, 25, 2, 25)
+    table.cell(T, 3, 25, '+' + str.tostring(distR, '#.##') + '%',
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 3, 25, 4, 25)
+    table.cell(T, 5, 25, 'SOPORTE',   text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 6, 25, fmt(s1v),
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 6, 25, 7, 25)
+
+    table.cell(T, 0, 26, 'CE L STOP', text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 1, 26, fmt(lsL),
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 1, 26, 2, 26)
+    table.cell(T, 3, 26, '-' + str.tostring((close - lsL) / close * 100, '#.##') + '%',
+      text_color=C_LONG, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 3, 26, 4, 26)
+    table.cell(T, 5, 26, 'CE S STOP', text_color=C_GRAY,  bgcolor=C_GLASS2, text_size=sz)
+    table.cell(T, 6, 26, fmt(ssL),
+      text_color=C_SHORT, bgcolor=C_GLASS2, text_size=sz)
+    table.merge_cells(T, 6, 26, 7, 26)
+
+    // ─────────────────────────────────────────────────
+    // SECTION 7 · SIGNAL HISTORY
+    // ─────────────────────────────────────────────────
+    table.cell(T, 0, 27, '▌ ULTIMAS SEÑALES',
+      bgcolor=C_GLASS, text_color=C_GRAY, text_size=szT)
+    table.merge_cells(T, 0, 27, 7, 27)
+
+    table.cell(T, 0, 28, '#',      text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 1, 28, 'TIPO',   text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 1, 28, 2, 28)
+    table.cell(T, 3, 28, 'PRECIO', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 3, 28, 4, 28)
+    table.cell(T, 5, 28, 'BARRAS', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.cell(T, 6, 28, 'RESULT', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+    table.merge_cells(T, 6, 28, 7, 28)
+
+    for i = 0 to 4
+        row = 29 + i
+        if i < array.size(sigPrices) and not na(array.get(sigPrices, i))
+            sp      = array.get(sigPrices, i)
+            st      = array.get(sigTypes,  i)
+            sb      = array.get(sigBars,   i)
+            barsAgo = bar_index - sb
+            result  = (close - sp) / sp * 100 * st
+            table.cell(T, 0, row, str.tostring(i + 1),
+              text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.cell(T, 1, row, st == 1 ? 'LONG' : 'SHORT',
+              text_color=st == 1 ? C_LONG : C_SHORT,
+              bgcolor=color.new(st == 1 ? #00d4aa : #ff4560, 88), text_size=szT)
+            table.merge_cells(T, 1, row, 2, row)
+            table.cell(T, 3, row, fmt(sp),
+              text_color=C_WHITE, bgcolor=C_GLASS2, text_size=szT)
+            table.merge_cells(T, 3, row, 4, row)
+            table.cell(T, 5, row, str.tostring(barsAgo) + ' bars',
+              text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.cell(T, 6, row,
+              (result >= 0 ? '+' : '') + str.tostring(result, '#.##') + '%',
+              text_color=gc(result),
+              bgcolor=color.new(gc(result), 88), text_size=szT)
+            table.merge_cells(T, 6, row, 7, row)
+        else
+            table.cell(T, 0, row, '--', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.cell(T, 1, row, '--', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.merge_cells(T, 1, row, 2, row)
+            table.cell(T, 3, row, '--', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.merge_cells(T, 3, row, 4, row)
+            table.cell(T, 5, row, '--', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.cell(T, 6, row, '--', text_color=C_GRAY, bgcolor=C_GLASS2, text_size=szT)
+            table.merge_cells(T, 6, row, 7, row)
